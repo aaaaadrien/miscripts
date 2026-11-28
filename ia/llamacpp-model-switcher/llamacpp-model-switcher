@@ -438,6 +438,9 @@ h2 { font-size: 1.05rem; margin: 0 0 0.75rem 0; }
 button.primary { background: var(--accent); color: white; border: none; padding: 0.7rem 1.4rem;
   border-radius: 8px; font-size: 0.95rem; cursor: pointer; margin-top: 0.5rem; }
 button.primary:hover { background: var(--accent-hover); }
+button.secondary { background: transparent; color: var(--text); border: 1px solid var(--border);
+  padding: 0.7rem 1.4rem; border-radius: 8px; font-size: 0.95rem; cursor: pointer; margin-top: 0.5rem; }
+button.secondary:hover { border-color: var(--accent); color: var(--accent); }
 label.field { display: block; margin-bottom: 0.75rem; font-size: 0.85rem; color: var(--muted); }
 input[type=text], textarea { width: 100%; padding: 0.55rem; border-radius: 8px; border: 1px solid var(--border);
   background: var(--bg); color: var(--text); font-size: 0.9rem; margin-top: 0.25rem; font-family: inherit; }
@@ -473,6 +476,8 @@ PAGE_TEMPLATE = """<!DOCTYPE html>
       <h2>Configurations enregistrées</h2>
       {rows}
       <button class="primary" type="submit">Activer la configuration sélectionnée</button>
+      <button class="secondary" type="submit" formaction="/restart"
+              onclick="return confirm('Redémarrer le service llamacpp ?');">Redémarrer le service</button>
     </div>
   </form>
 
@@ -490,11 +495,13 @@ PAGE_TEMPLATE = """<!DOCTYPE html>
   </div>
 </div>
 <script>
-setInterval(function() {{
+function refreshStatus() {{
   fetch('/status').then(function(r) {{ return r.text(); }}).then(function(t) {{
     document.getElementById('status-block').innerHTML = t;
   }}).catch(function(){{}});
-}}, 5000);
+}}
+setInterval(refreshStatus, 5000);
+{initial_refresh_js}
 </script>
 </body>
 </html>
@@ -570,7 +577,11 @@ def render_status_fragment():
     return f'<h2>Statut du service</h2><dl class="status-grid">{dts}</dl>'
 
 
-def render_page(message_html=""):
+def render_page(message_html="", refresh_status_after=None):
+    """refresh_status_after : délai (ms) avant un rafraîchissement ponctuel
+    de la carte de statut, au-delà du polling toutes les 5 s. Utile juste
+    après un restart : le service est déjà actif côté systemd mais le
+    serveur met encore un instant à se mettre à l'écoute."""
     try:
         configs = read_configs()
     except Exception as e:
@@ -592,12 +603,16 @@ def render_page(message_html=""):
             ))
         rows_html = "\n".join(rows)
 
+    initial_refresh = (f"setTimeout(refreshStatus, {int(refresh_status_after)});"
+                       if refresh_status_after else "")
+
     return PAGE_TEMPLATE.format(
         style=STYLE,
         service_file=html.escape(SERVICE_FILE),
         message_block=message_html,
         status_fragment=render_status_fragment(),
         rows=rows_html,
+        initial_refresh_js=initial_refresh,
     )
 
 
@@ -672,7 +687,7 @@ class Handler(BaseHTTPRequestHandler):
         try:
             if parsed.path == "/activate":
                 ok, text = action_activate(first_idx())
-                self._send_html(render_page(msg_block(ok, text)))
+                self._send_html(render_page(msg_block(ok, text), refresh_status_after=2000))
 
             elif parsed.path == "/add":
                 ok, text = action_add(first("name"), first("command"))
@@ -681,6 +696,10 @@ class Handler(BaseHTTPRequestHandler):
             elif parsed.path == "/edit":
                 ok, text = action_edit(first_idx(), first("name"), first("command"))
                 self._send_html(render_page(msg_block(ok, text)))
+
+            elif parsed.path == "/restart":
+                ok, text = restart_service()
+                self._send_html(render_page(msg_block(ok, text), refresh_status_after=2000))
 
             elif parsed.path == "/delete":
                 raw = first("delete_idx")
